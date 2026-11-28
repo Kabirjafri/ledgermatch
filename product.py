@@ -21,13 +21,14 @@ def normalized(value):
 
 
 def find_recovery_suggestion(diff, orphan_lines):
-    """Suggests an unlinked settlement line whose amount equals the exact shortfall."""
-    if diff <= 0 or not orphan_lines:
+    """Suggest a recovery only when one orphan uniquely matches the shortfall."""
+    if diff <= 0:
         return None
-    for line_id, raw_ref, amount in orphan_lines:
-        if amount == diff:
-            return f"Auto-match candidate: Orphan line {line_id} ('{raw_ref.strip()}') covers exact {diff} paise shortfall"
-    return None
+    candidates = [line for line in orphan_lines if line[2] == diff]
+    if len(candidates) != 1:
+        return None
+    line_id, raw_ref, _ = candidates[0]
+    return f"Auto-match candidate: Orphan line {line_id} ('{raw_ref.strip()}') covers exact {diff} paise shortfall"
 
 
 def diagnose_discrepancy(status, expected, settled, settlement_count, has_refund_event, recovery_hint):
@@ -89,12 +90,25 @@ def evaluate(data):
         status = match(ref, expected, rows)
         diff = expected - settled
         has_refund_event = any(a < 0 for _, a in ref_events)
-        recovery_hint = find_recovery_suggestion(diff, orphan_lines) if status in ('short', 'missing') else None
         diagnostic = diagnose_discrepancy(
-            status, expected, settled, len(ref_settlements), has_refund_event, recovery_hint
+            status, expected, settled, len(ref_settlements), has_refund_event, None
         )
         reviewer_note = notes_by_ref.get(ref, '—')
         balances.append((ref, expected, settled, diff, status, diagnostic, reviewer_note))
+
+    shortfall_counts = {}
+    for row in balances:
+        if row[4] in ('short', 'missing') and row[3] > 0:
+            shortfall_counts[row[3]] = shortfall_counts.get(row[3], 0) + 1
+
+    for index, row in enumerate(balances):
+        if (row[4] in ('short', 'missing') and row[3] > 0
+                and shortfall_counts.get(row[3]) == 1):
+            recovery_hint = find_recovery_suggestion(row[3], orphan_lines)
+            if recovery_hint:
+                updated_row = list(row)
+                updated_row[5] = recovery_hint
+                balances[index] = tuple(updated_row)
 
     exceptions = sorted(
         [r for r in balances if r[4] != 'matched'],
@@ -113,7 +127,7 @@ def evaluate(data):
     ]
 
     total_expected = sum(r[1] for r in balances)
-    total_settled = sum(r[2] for r in balances)
+    total_settled = sum(r[2] for r in balances if r[4] == 'matched')
     orphan_total = sum(r[2] for r in orphan_lines)
     summary_rows = [[
         len(balances),

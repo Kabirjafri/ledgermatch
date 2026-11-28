@@ -42,7 +42,7 @@ class OrphanSettlementRecoveryTests(unittest.TestCase):
             "notes": [[" b ", "Check orphan line S-04"]],
         }))
         summary = tables["Shift Handover Summary"][0]
-        self.assertEqual(summary, [2, 1, 1, 2000, 1900, 100])
+        self.assertEqual(summary, [2, 1, 1, 2000, 1000, 100])
 
         exceptions = tables["Follow-up exceptions (Priority Ranked)"]
         self.assertEqual(len(exceptions), 1)
@@ -64,6 +64,28 @@ class OrphanSettlementRecoveryTests(unittest.TestCase):
         exceptions = tables["Follow-up exceptions (Priority Ranked)"]
         self.assertNotIn("Auto-match candidate", exceptions[0][5])
         self.assertEqual(len(tables["Orphan / Unlinked Settlements (Ghost Payouts)"]), 1)
+
+    def test_orphan_is_not_recommended_for_multiple_equal_shortfalls(self):
+        tables = dict((title, rows) for title, _, rows in product.evaluate({
+            "events": [["A", "A-01", "1000"], ["B", "B-01", "1000"]],
+            "settled": [["S-A", "A", "900"], ["S-B", "B", "900"], ["S-X", "GHOST", "100"]],
+            "refunds": [["A", "1000", "0"], ["B", "1000", "0"]],
+            "notes": [],
+        }))
+        exceptions = tables["Follow-up exceptions (Priority Ranked)"]
+        self.assertEqual(len(exceptions), 2)
+        self.assertTrue(all("Auto-match candidate" not in row[5] for row in exceptions))
+        self.assertEqual(tables["Shift Handover Summary"][0], [2, 2, 1, 2000, 0, 100])
+
+    def test_ambiguous_orphan_amounts_do_not_produce_a_recommendation(self):
+        tables = dict((title, rows) for title, _, rows in product.evaluate({
+            "events": [["A", "A-01", "1000"]],
+            "settled": [["S-A", "A", "900"], ["S-X1", "GHOST-1", "100"], ["S-X2", "GHOST-2", "100"]],
+            "refunds": [["A", "1000", "0"]],
+            "notes": [],
+        }))
+        exception = tables["Follow-up exceptions (Priority Ranked)"][0]
+        self.assertNotIn("Auto-match candidate", exception[5])
 
     def test_malformed_note_raises_clear_error(self):
         with self.assertRaises(ValueError):
