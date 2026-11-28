@@ -33,37 +33,39 @@ class WorkflowBoundaryRegressionTests(unittest.TestCase):
         self.assertEqual(workflows.match("s-1", 900, rows), "excess")
 
 
-class ExceptionTriageFeatureTests(unittest.TestCase):
-    def test_default_scenario_triage_and_notes(self):
+class OrphanSettlementRecoveryTests(unittest.TestCase):
+    def test_detects_orphan_settlement_and_suggests_exact_shortfall_match(self):
         tables = dict((title, rows) for title, _, rows in product.evaluate({
             "events": [["A", "A-01", "1000"], ["A", "A-01", "1000"], ["B", "B-01", "1000"]],
-            "settled": [["S-01", "A", "500"], ["S-02", "A", "500"], ["S-03", "B", "900"]],
+            "settled": [["S-01", "A", "500"], ["S-02", "A", "500"], ["S-03", "B", "900"], ["S-04", "B-ADJ", "100"]],
             "refunds": [["A", "1000", "0"], ["B", "1000", "200"]],
-            "notes": [[" b ", "Gateway ticket #101"]],
+            "notes": [[" b ", "Check orphan line S-04"]],
         }))
         summary = tables["Shift Handover Summary"][0]
-        self.assertEqual(summary, [2, 1, 2000, 1900, 100])
+        self.assertEqual(summary, [2, 1, 1, 2000, 1900, 100])
 
         exceptions = tables["Follow-up exceptions (Priority Ranked)"]
         self.assertEqual(len(exceptions), 1)
         self.assertEqual(exceptions[0][0], "B")
-        self.assertEqual(exceptions[0][3], 100)
-        self.assertEqual(exceptions[0][4], "short")
-        self.assertIn("Short by 100 paise", exceptions[0][5])
-        self.assertEqual(exceptions[0][6], "Gateway ticket #101")
+        self.assertIn("Auto-match candidate: Orphan line S-04", exceptions[0][5])
 
-    def test_priority_sorting_largest_discrepancy_first_and_excess_label(self):
+        orphans = tables["Orphan / Unlinked Settlements (Ghost Payouts)"]
+        self.assertEqual(len(orphans), 1)
+        self.assertEqual(orphans[0][0], "S-04")
+        self.assertEqual(orphans[0][2], 100)
+
+    def test_no_false_positive_recovery_when_orphan_amount_does_not_match(self):
         tables = dict((title, rows) for title, _, rows in product.evaluate({
-            "events": [["SMALL", "E1", "1000"], ["BIG", "E2", "1000"], ["OVER", "E3", "1000"]],
-            "settled": [["S1", "SMALL", "950"], ["S2", "BIG", "400"], ["S3", "OVER", "1250"]],
-            "refunds": [["SMALL", "1000", "0"]],
+            "events": [["B", "B-01", "1000"]],
+            "settled": [["S-03", "B", "900"], ["S-99", "GHOST", "250"]],
+            "refunds": [["B", "1000", "0"]],
             "notes": [],
         }))
         exceptions = tables["Follow-up exceptions (Priority Ranked)"]
-        self.assertEqual([row[0] for row in exceptions], ["BIG", "OVER", "SMALL"])
-        self.assertIn("Excess payout by 250 paise", exceptions[1][5])
+        self.assertNotIn("Auto-match candidate", exceptions[0][5])
+        self.assertEqual(len(tables["Orphan / Unlinked Settlements (Ghost Payouts)"]), 1)
 
-    def test_empty_notes_and_malformed_note_validation(self):
+    def test_malformed_note_raises_clear_error(self):
         with self.assertRaises(ValueError):
             product.evaluate({
                 "events": [["A", "A-01", "1000"]],

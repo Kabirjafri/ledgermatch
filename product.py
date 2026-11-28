@@ -8,11 +8,11 @@ FIELDS = [
     ('events', 'Payment notifications', 'Payment reference, event ID, signed amount (paise)',
      'A,A-01,1000\nA,A-01,1000\nB,B-01,1000'),
     ('settled', 'Settlement lines', 'Line ID, payment reference, settled amount (paise)',
-     'S-01,A,500\nS-02,A,500\nS-03,B,900'),
+     'S-01,A,500\nS-02,A,500\nS-03,B,900\nS-04,B-ADJ,100'),
     ('refunds', 'Refund review', 'Payment reference, amount captured, cumulative refund (paise)',
      'A,1000,0\nB,1000,200'),
     ('notes', 'Reviewer follow-up notes (optional)', 'Payment reference, investigation note',
-     'B,Follow up with payment gateway on 100 paise shortfall')
+     'B,Check orphan line S-04 for remaining 100 paise')
 ]
 
 
@@ -20,10 +20,22 @@ def normalized(value):
     return value.strip().replace('-', '').upper()
 
 
-def diagnose_discrepancy(status, expected, settled, settlement_count, has_refund_event):
+def find_recovery_suggestion(diff, orphan_lines):
+    """Suggests an unlinked settlement line whose amount equals the exact shortfall."""
+    if diff <= 0 or not orphan_lines:
+        return None
+    for line_id, raw_ref, amount in orphan_lines:
+        if amount == diff:
+            return f"Auto-match candidate: Orphan line {line_id} ('{raw_ref.strip()}') covers exact {diff} paise shortfall"
+    return None
+
+
+def diagnose_discrepancy(status, expected, settled, settlement_count, has_refund_event, recovery_hint):
     gap = abs(expected - settled)
     if status == 'matched':
         return 'Balanced — no action required'
+    if recovery_hint:
+        return recovery_hint
     if status == 'missing':
         return 'Missing transfer — no settlement row received'
     if status == 'excess':
@@ -59,6 +71,13 @@ def evaluate(data):
     if any(cap == 0 for _, cap, _ in refunds):
         raise ValueError('Refund review: capture must be positive')
 
+    known_event_refs = set(dict.fromkeys(normalized(r) for r, _, _ in events))
+    orphan_lines = [
+        (line_id.strip(), raw_ref, amount)
+        for line_id, raw_ref, amount in lines
+        if normalized(raw_ref) not in known_event_refs
+    ]
+
     rows = [(ref, amount) for _, ref, amount in lines]
     balances = []
 
@@ -70,8 +89,9 @@ def evaluate(data):
         status = match(ref, expected, rows)
         diff = expected - settled
         has_refund_event = any(a < 0 for _, a in ref_events)
+        recovery_hint = find_recovery_suggestion(diff, orphan_lines) if status in ('short', 'missing') else None
         diagnostic = diagnose_discrepancy(
-            status, expected, settled, len(ref_settlements), has_refund_event
+            status, expected, settled, len(ref_settlements), has_refund_event, recovery_hint
         )
         reviewer_note = notes_by_ref.get(ref, '—')
         balances.append((ref, expected, settled, diff, status, diagnostic, reviewer_note))
@@ -81,15 +101,27 @@ def evaluate(data):
         key=lambda r: (-abs(r[3]), r[0])
     )
 
+    orphan_rows = [
+        (
+            line_id,
+            raw_ref.strip(),
+            amount,
+            'Unlinked bank payout — no matching payment notification',
+            notes_by_ref.get(normalized(raw_ref), '—')
+        )
+        for line_id, raw_ref, amount in orphan_lines
+    ]
+
     total_expected = sum(r[1] for r in balances)
     total_settled = sum(r[2] for r in balances)
-    net_variance = total_expected - total_settled
+    orphan_total = sum(r[2] for r in orphan_lines)
     summary_rows = [[
         len(balances),
         len(exceptions),
+        len(orphan_rows),
         total_expected,
         total_settled,
-        net_variance
+        orphan_total
     ]]
 
     headers = [
@@ -98,20 +130,29 @@ def evaluate(data):
         'Settled (paise)',
         'Difference (paise)',
         'Result',
-        'Diagnostic Hint',
+        'Diagnostic & Recovery Hint',
         'Reviewer Note'
     ]
     summary_headers = [
         'Total Payments',
         'Open Exceptions',
+        'Orphan Settlements',
         'Total Expected (paise)',
-        'Total Settled (paise)',
-        'Net Outstanding (paise)'
+        'Matched Settled (paise)',
+        'Unlinked Payouts (paise)'
+    ]
+    orphan_headers = [
+        'Line ID',
+        'Raw Reference',
+        'Amount (paise)',
+        'Alert',
+        'Reviewer Note'
     ]
 
     return [
         ('Shift Handover Summary', summary_headers, summary_rows),
         ('Follow-up exceptions (Priority Ranked)', headers, exceptions),
+        ('Orphan / Unlinked Settlements (Ghost Payouts)', orphan_headers, orphan_rows),
         ('All payments', headers, balances),
         ('Refund review', ['Payment', 'Refund state'], [(normalized(r), state(c, v)) for r, c, v in refunds])
     ]
